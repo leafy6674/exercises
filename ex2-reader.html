@@ -716,17 +716,42 @@ gtag('js',new Date());gtag('config','G-LPY9XC8669',{page_location:location.origi
       var db = await SF.openDb(); if (!db) return;
       try { db.transaction('audio', 'readwrite').objectStore('audio').put(v, k); } catch (e) {}
     },
-    loadVoices: async function () {
-      var r = await fetch(SF.base + '/v1/voices', { headers: { Authorization: 'Bearer ' + SF.key() } });
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      var list = await r.json();
-      if (!Array.isArray(list)) list = list.voices || list.data || [];
-      function isZh(v) {
-        if (/^zh|cmn/i.test(v.locale || '')) return true;
-        return (v.models || []).some(function (m) { return (m.languages || []).some(function (l) { return /^zh|cmn/i.test(l.locale || ''); }); });
+    // GET /v1/voices 預設一次只給 50 個，要用 limit + cursor 一頁一頁拿完
+    fetchVoices: async function (lang, model) {
+      var all = [], cursor = null, guard = 0;
+      do {
+        var q = ['limit=200'];
+        if (lang) q.push('locale=' + encodeURIComponent(lang));
+        if (model) q.push('model=' + encodeURIComponent(model));
+        if (cursor) q.push('cursor=' + encodeURIComponent(cursor));
+        var r = await fetch(SF.base + '/v1/voices?' + q.join('&'), { headers: { Authorization: 'Bearer ' + SF.key() } });
+        if (!r.ok) { var e = new Error('HTTP ' + r.status); e.status = r.status; throw e; }
+        var j = await r.json();
+        var page = Array.isArray(j) ? j : (j.voices || j.data || []);
+        all = all.concat(page);
+        cursor = (!Array.isArray(j) && j.has_more !== false && j.next_cursor) ? j.next_cursor : null;
+      } while (cursor && ++guard < 50);
+      return all;
+    },
+    loadVoices: async function (lang) {
+      function langOk(v) {
+        if (!lang) return true;
+        var re = new RegExp('^' + lang, 'i');
+        if (re.test(v.locale || '')) return true;
+        return (v.models || []).some(function (m) { return (m.languages || []).some(function (l) { return re.test(l.locale || ''); }); });
       }
-      var zh = list.filter(isZh);
-      return zh.length ? zh : list;
+      var list = [];
+      try { list = await SF.fetchVoices(lang, 'simba-3.5'); } catch (e) { if (e.status !== 400) throw e; }
+      if (!list.length) list = await SF.fetchVoices(lang, '');
+      list = list.filter(langOk);
+      var seen = {};
+      list = list.filter(function (v) { if (seen[v.id]) return false; seen[v.id] = 1; return true; });
+      list.sort(function (a, b) {
+        var ra = a.staff_pick_rank || 1e6, rb = b.staff_pick_rank || 1e6;
+        if (ra !== rb) return ra - rb;
+        return String(a.locale || '').localeCompare(String(b.locale || '')) || String(a.display_name || a.id).localeCompare(String(b.display_name || b.id));
+      });
+      return list;
     },
     // 把一頁的行組成一段或數段文字，記下每行在文字中的位置
     segments: function (texts) {
@@ -958,6 +983,7 @@ gtag('js',new Date());gtag('config','G-LPY9XC8669',{page_location:location.origi
       '<div class="sr-row" id="sr-wsrow"><label>聲音</label><select id="sr-voice"></select></div>' +
       '<div id="sr-sf">' +
         '<div class="sr-row"><input id="sr-key" type="password" placeholder="貼上 Speechify API 金鑰" autocomplete="off"><button id="sr-keysave">儲存</button><button id="sr-keyclr">清除</button></div>' +
+        '<div class="sr-row"><label>語言</label><select id="sr-sflang"><option value="zh">中文（普通話）</option><option value="en">英文</option><option value="">全部語言</option></select></div>' +
         '<div class="sr-row"><label>聲音</label><select id="sr-sfvoice"><option value="">（先儲存金鑰再載入）</option></select><button id="sr-sfload">載入</button></div>' +
         '<small>金鑰只存在這台電腦的瀏覽器裡（localStorage），不會寫進網頁檔。<br>取得金鑰：platform.speechify.ai → API Keys。注意 Speechify App 的訂閱不含 API 額度，API 每月有免費字數。</small>' +
       '</div>' +
@@ -1021,9 +1047,10 @@ gtag('js',new Date());gtag('config','G-LPY9XC8669',{page_location:location.origi
     fillSfVoices: function (list) {
       var sel = $('sr-sfvoice'), want = SF.voice();
       sel.innerHTML = '';
+      if (!list.some(function (v) { return v.id === want; })) { want = list[0] ? list[0].id : ''; if (want) store.set('sfVoice', want); }
       list.forEach(function (v) {
         var o = document.createElement('option');
-        o.value = v.id; o.textContent = (v.display_name || v.name || v.id) + (v.locale ? ' (' + v.locale + ')' : '') + (v.gender ? ' · ' + v.gender : '');
+        o.value = v.id; o.textContent = (v.staff_pick_rank ? '★ ' : '') + (v.display_name || v.name || v.id) + (v.locale ? ' (' + v.locale + ')' : '') + (v.gender ? ' · ' + v.gender : '');
         if (v.id === want) o.selected = true;
         sel.appendChild(o);
       });
@@ -1033,15 +1060,24 @@ gtag('js',new Date());gtag('config','G-LPY9XC8669',{page_location:location.origi
 
   async function sfLoadVoices() {
     if (!SF.key()) { ui.toast('請先貼上並儲存 Speechify API 金鑰。', true); return; }
-    ui.toast('正在向 Speechify 載入中文聲音…');
+    var lang = $('sr-sflang').value;
+    var name = lang === 'zh' ? '中文' : lang === 'en' ? '英文' : '全部';
+    ui.toast('正在向 Speechify 載入' + name + '聲音（會把每一頁都拿完）…');
     try {
-      var list = await SF.loadVoices();
+      var list = await SF.loadVoices(lang);
+      if (!list.length) {
+        $('sr-sfvoice').innerHTML = '<option value="">（沒有找到）</option>';
+        ui.toast('Speechify 沒有回傳任何' + name + '聲音。可以改選「全部語言」看看，或改用內建語音。', true);
+        return;
+      }
       ui.fillSfVoices(list);
-      ui.toast('已載入 ' + list.length + ' 個聲音。');
+      ui.toast('已載入 ' + list.length + ' 個' + name + '聲音（★ 是官方推薦）。');
     } catch (e) {
-      ui.toast('載入聲音失敗：' + (e.message || e) + '。若是「Failed to fetch」，代表 Speechify 不允許網頁直接呼叫，請改用內建語音。', true);
+      var m = e.status === 401 || e.status === 403 ? '金鑰無效或沒有權限（' + e.status + '）' : (e.message || e);
+      ui.toast('載入聲音失敗：' + m + '。若是「Failed to fetch」，代表連不到 Speechify，請改用內建語音。', true);
     }
   }
+
 
   function mount() {
     document.head.appendChild(css);
@@ -1083,6 +1119,8 @@ gtag('js',new Date());gtag('config','G-LPY9XC8669',{page_location:location.origi
     };
     $('sr-keyclr').onclick = function () { store.del('sfKey'); $('sr-key').value = ''; ui.toast('已清除金鑰。'); };
     $('sr-sfload').onclick = sfLoadVoices;
+    $('sr-sflang').value = store.get('sfLang', 'zh');
+    $('sr-sflang').onchange = function () { store.set('sfLang', this.value); sfLoadVoices(); };
     $('sr-sfvoice').onchange = function () { store.set('sfVoice', this.value); if (player.playing && player.engine === 'sf') readFrom(Math.max(0, cur.idx)); };
     var rate = $('sr-rate');
     rate.value = player.rate; $('sr-ratev').textContent = player.rate.toFixed(2) + '×';
