@@ -959,8 +959,12 @@ gtag('js',new Date());gtag('config','G-LPY9XC8669',{page_location:location.origi
     '#sr-sf small{color:#57606a;display:block;margin-top:4px;line-height:1.5}',
     '#sr-toast{font-size:13px;margin-top:6px;color:#0969da;min-height:0}',
     '#sr-toast.err{color:#cf222e}',
-    '#sr-show{position:fixed;right:10px;top:10px;z-index:2147483002;display:none;font:14px "Microsoft JhengHei",sans-serif;padding:8px 12px;border-radius:8px;border:0;background:#1f6feb;color:#fff;cursor:pointer}',
-    'body.sr-hidden #sr-show{display:block}',
+    '#sr-corner{position:fixed;right:12px;top:10px;z-index:2147483002;display:none;align-items:center;gap:8px;pointer-events:none}',
+    'body.sr-hidden #sr-corner{display:flex}',
+    '#sr-show{pointer-events:auto;font:14px "Microsoft JhengHei",sans-serif;padding:7px 11px;border-radius:8px;border:0;background:rgba(31,111,235,.75);color:#fff;cursor:pointer;opacity:.55;transition:opacity .2s}',
+    '#sr-show:hover{opacity:1}',
+    '#sr-badge{font:700 22px/1 system-ui,"Segoe UI",sans-serif;color:#1f6feb;background:rgba(255,255,255,.72);padding:6px 10px;border-radius:8px;box-shadow:0 1px 4px rgba(0,0,0,.12);letter-spacing:.5px}',
+    '#sr-badge.bump{background:#fff7cc}',
     '@media (max-width:900px){:root{--sr-w:0px}#root > .fixed{bottom:45vh !important}#sr-panel{top:auto;left:0;width:auto;height:45vh;border-left:0;border-top:1px solid #d0d7de}}'
   ].join('\n');
 
@@ -984,15 +988,25 @@ gtag('js',new Date());gtag('config','G-LPY9XC8669',{page_location:location.origi
         '<small>金鑰只存在這台電腦的瀏覽器裡（localStorage），不會寫進網頁檔。<br>取得金鑰：platform.speechify.ai → API Keys。注意 Speechify App 的訂閱不含 API 額度，API 每月有免費字數。</small>' +
       '</div>' +
       '<div class="sr-row"><label>語速</label><button id="sr-slower" title="減慢 0.05x（快捷鍵 [ ）">－0.05x</button><input id="sr-rate" type="range" min="0.6" max="2" step="0.05"><button id="sr-faster" title="加快 0.05x（快捷鍵 ] ）">＋0.05x</button><span id="sr-ratev"></span></div>' +
-      '<div class="sr-row"><small id="sr-keys">快捷鍵：空白鍵＝暫停／繼續　[ ]＝減速／加速</small></div>' +
+      '<div class="sr-row"><small id="sr-keys">快捷鍵：空白鍵＝暫停／繼續　[ ]＝減速／加速　*＝1.2×</small></div>' +
       '<div class="sr-row"><label><input id="sr-auto" type="checkbox"> 讀完自動翻到下一頁</label></div>' +
       '<div id="sr-toast"></div>' +
     '</div>' +
     '<div id="sr-lines"></div>';
 
-  var showBtn = document.createElement('button');
-  showBtn.id = 'sr-show';
-  showBtn.textContent = '🔊 朗讀面板';
+  var corner = document.createElement('div');
+  corner.id = 'sr-corner';
+  corner.innerHTML = '<button id="sr-show" title="打開朗讀面板">🔊 面板</button><div id="sr-badge" title="目前語速"></div>';
+  var showBtn = corner.firstChild;
+  // 投影片進入全螢幕時，只有全螢幕的那個元素會顯示，所以把高亮框、面板、右上角倍速搬進去
+  function relocate() {
+    var host = document.fullscreenElement || document.body;
+    if (host.tagName === 'IFRAME' || host.tagName === 'VIDEO') host = document.body;
+    [hl, panel, corner].forEach(function (el) { if (el.parentNode !== host) host.appendChild(el); });
+    setTimeout(placeHighlight, 200);
+  }
+  document.addEventListener('fullscreenchange', relocate);
+  document.addEventListener('webkitfullscreenchange', relocate);
 
   function $(id) { return document.getElementById(id); }
 
@@ -1083,6 +1097,7 @@ gtag('js',new Date());gtag('config','G-LPY9XC8669',{page_location:location.origi
     player.rate = v; store.set('rate', String(v));
     $('sr-rate').value = v;
     $('sr-ratev').textContent = v.toFixed(2) + '×';
+    var bd = $('sr-badge'); bd.textContent = v.toFixed(2) + '×'; bd.classList.add('bump'); clearTimeout(bd._t); bd._t = setTimeout(function () { bd.classList.remove('bump'); }, 500);
     SF.audio.playbackRate = v;
     if (rereadWs && player.playing && player.engine === 'ws') {
       clearTimeout(rateT);
@@ -1105,11 +1120,13 @@ gtag('js',new Date());gtag('config','G-LPY9XC8669',{page_location:location.origi
     var isSpace = e.code === 'Space' || e.key === ' ';
     var slower = e.code === 'BracketLeft' || e.key === '[' || e.key === '「';
     var faster = e.code === 'BracketRight' || e.key === ']' || e.key === '」';
-    if (!isSpace && !slower && !faster) return;
+    var reset = e.key === '*' || e.code === 'NumpadMultiply';
+    if (!isSpace && !slower && !faster && !reset) return;
     e.__srDone = true;
     e.preventDefault(); e.stopImmediatePropagation();
     if (e.type !== 'keydown' || e.repeat && isSpace) return;
     if (isSpace) togglePlay();
+    else if (reset) setRate(1.2, true);
     else setRate(player.rate + (faster ? 0.05 : -0.05), true);
   }
 
@@ -1117,8 +1134,8 @@ gtag('js',new Date());gtag('config','G-LPY9XC8669',{page_location:location.origi
     document.head.appendChild(css);
     document.body.appendChild(hl);
     document.body.appendChild(panel);
-    document.body.appendChild(showBtn);
-    ['keydown', 'keyup', 'keypress', 'click', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'wheel', 'touchstart', 'touchend', 'dblclick'].forEach(function (ev) { panel.addEventListener(ev, function (e) { e.stopPropagation(); }); });
+    document.body.appendChild(corner);
+    ['keydown', 'keyup', 'keypress', 'click', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'wheel', 'touchstart', 'touchend', 'dblclick'].forEach(function (ev) { [panel, corner].forEach(function (box) { box.addEventListener(ev, function (e) { e.stopPropagation(); }); }); });
 
     $('sr-play').onclick = togglePlay;
     $('sr-prev').onclick = function () { if (V) vJump(curPage() - 1); else if (curPage() > 1) goTo(window, curPage() - 1); };
@@ -1151,7 +1168,7 @@ gtag('js',new Date());gtag('config','G-LPY9XC8669',{page_location:location.origi
     $('sr-sflang').onchange = function () { store.set('sfLang', this.value); sfLoadVoices(); };
     $('sr-sfvoice').onchange = function () { store.set('sfVoice', this.value); if (player.playing && player.engine === 'sf') readFrom(Math.max(0, cur.idx)); };
     var rate = $('sr-rate');
-    rate.value = player.rate; $('sr-ratev').textContent = player.rate.toFixed(2) + '×';
+    rate.value = player.rate; $('sr-ratev').textContent = player.rate.toFixed(2) + '×'; $('sr-badge').textContent = player.rate.toFixed(2) + '×';
     rate.oninput = function () { setRate(+this.value, false); };
     rate.onchange = function () { if (player.playing && player.engine === 'ws') readFrom(Math.max(0, cur.idx)); };
     $('sr-slower').onclick = function () { setRate(player.rate - 0.05, true); };
