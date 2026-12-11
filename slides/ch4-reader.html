@@ -466,6 +466,8 @@ gtag('js',new Date());gtag('config','G-LPY9XC8669',{page_location:location.origi
   window.__slideReader = true;
   if (window.self !== window.top && /[?&#]noreader\b/.test(location.href)) return;
 
+  var V = !!window.__verticalReady; // 垂直卷軸版：所有頁面由上往下排
+  var vPages = [], vPage = 1;
   var ORIGINAL = window.__READER_ORIGINAL__ || ''; // 原始投影片檔名（給背景預讀用）
   var LS = 'slideReader.';
   var store = {
@@ -476,7 +478,7 @@ gtag('js',new Date());gtag('config','G-LPY9XC8669',{page_location:location.origi
 
   // ---------- 投影片操作 ----------
   function canvasOf(doc) { return doc.querySelector('[data-osd-canvas]'); }
-  function curPage(win) { var m = (win || window).location.hash.match(/[?&]p=(\d+)/); return m ? +m[1] : 1; }
+  function curPage(win) { if (V) return vPage; var m = (win || window).location.hash.match(/[?&]p=(\d+)/); return m ? +m[1] : 1; }
   function hashFor(win, n) {
     var h = (win || window).location.hash || '#/';
     var base = h.split('?')[0];
@@ -484,7 +486,18 @@ gtag('js',new Date());gtag('config','G-LPY9XC8669',{page_location:location.origi
   }
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
+  function vScrollToPage(n, smooth) {
+    var el = vPages[n - 1]; if (!el) return;
+    var sec = el.parentElement, top = sec.getBoundingClientRect().top + window.scrollY - 12;
+    window.scrollTo({ top: top, behavior: smooth ? 'smooth' : 'auto' });
+  }
   async function goTo(win, n) {
+    if (V) {
+      if (n < 1 || n > vPages.length) return false;
+      vPage = n; ui.updateTotal(); vScrollToPage(n, true);
+      await sleep(350);
+      return true;
+    }
     var doc = win.document;
     var before = (canvasOf(doc) || {}).textContent || '';
     if (curPage(win) === n && before) return true;
@@ -511,7 +524,7 @@ gtag('js',new Date());gtag('config','G-LPY9XC8669',{page_location:location.origi
   }
   var SKIP = /^[\s\d\/●•○■□◆◇▶►▸·\-–—|]*$|^(複製|已複製|Copy|Copied)$/;
   function extractLines(doc) {
-    var c = canvasOf(doc);
+    var c = doc && doc.nodeType === 1 ? doc : canvasOf(doc);
     if (!c) return [];
     var els = [];
     var all = c.querySelectorAll('*');
@@ -557,6 +570,11 @@ gtag('js',new Date());gtag('config','G-LPY9XC8669',{page_location:location.origi
   var scanned = {}; // page -> [text]
   var lastPage = null;
   async function backgroundScan() {
+    if (V) {
+      vPages.forEach(function (el, i) { scanned[i + 1] = extractLines(el).map(function (l) { return l.text; }); });
+      lastPage = vPages.length; ui.updateTotal();
+      return;
+    }
     if (!ORIGINAL) return;
     var f = document.createElement('iframe');
     f.setAttribute('aria-hidden', 'true');
@@ -596,6 +614,14 @@ gtag('js',new Date());gtag('config','G-LPY9XC8669',{page_location:location.origi
     hl.style.width = (R - L + 12) + 'px'; hl.style.height = (B - T + 8) + 'px';
   }
   window.addEventListener('resize', function () { setTimeout(placeHighlight, 120); });
+  window.addEventListener('scroll', function () { if (cur.idx >= 0) placeHighlight(); }, { passive: true });
+  function keepLineVisible() {
+    var line = cur.lines[cur.idx]; if (!line) return;
+    var T = 1e9, B = -1e9;
+    line.els.forEach(function (el) { var r = el.getBoundingClientRect(); T = Math.min(T, r.top); B = Math.max(B, r.bottom); });
+    var vh = window.innerWidth <= 900 ? window.innerHeight * 0.55 : window.innerHeight;
+    if (T < vh * 0.12 || B > vh * 0.8) window.scrollBy({ top: T - vh * 0.3, behavior: 'smooth' });
+  }
 
   // ---------- 語音引擎：Windows／瀏覽器內建（Web Speech） ----------
   var WS = {
@@ -806,13 +832,14 @@ gtag('js',new Date());gtag('config','G-LPY9XC8669',{page_location:location.origi
 
   function setLine(i) {
     cur.idx = i;
+    if (V && i >= 0) keepLineVisible();
     placeHighlight();
     ui.markLine(i);
   }
 
   async function loadCurrentPage() {
     cur.page = curPage();
-    cur.lines = extractLines(document);
+    cur.lines = extractLines(V ? vPages[vPage - 1] : document);
     cur.idx = -1;
     ui.renderLines();
     placeHighlight();
@@ -902,8 +929,23 @@ gtag('js',new Date());gtag('config','G-LPY9XC8669',{page_location:location.origi
       } finally { changing = false; }
     }, 50);
   }
-  window.addEventListener('hashchange', onUserPageChange);
-  setInterval(function () { if (cur.page && !navigating && curPage() !== cur.page) onUserPageChange(); }, 300);
+  // 垂直版：沒在朗讀時，捲到哪一頁，面板就換成那一頁
+  var vScrollT;
+  function vPageInView() {
+    var mid = (window.innerWidth <= 900 ? window.innerHeight * 0.55 : window.innerHeight) * 0.35, best = 1;
+    for (var i = 0; i < vPages.length; i++) { if (vPages[i].parentElement.getBoundingClientRect().top <= mid) best = i + 1; else break; }
+    return best;
+  }
+  if (V) window.addEventListener('scroll', function () {
+    clearTimeout(vScrollT);
+    vScrollT = setTimeout(function () {
+      if (player.playing || navigating) return;
+      var n = vPageInView();
+      if (n !== vPage) { vPage = n; loadCurrentPage(); }
+    }, 200);
+  }, { passive: true });
+  if (!V) window.addEventListener('hashchange', onUserPageChange);
+  if (!V) setInterval(function () { if (cur.page && !navigating && curPage() !== cur.page) onUserPageChange(); }, 300);
 
   // ---------- 介面 ----------
   var css = document.createElement('style');
@@ -924,7 +966,10 @@ gtag('js',new Date());gtag('config','G-LPY9XC8669',{page_location:location.origi
     '#sr-play{background:#1f6feb !important;color:#fff !important;border-color:#1f6feb !important;font-weight:700;min-width:96px}',
     '#sr-panel select,#sr-panel input[type=password],#sr-panel input[type=text]{font:inherit;font-size:13px;padding:5px 6px;border:1px solid #d0d7de;border-radius:6px;background:#fff;min-width:0;flex:1}',
     '#sr-panel label{font-size:13px;color:#57606a}',
-    '#sr-rate{flex:1}',
+    '#sr-rate{flex:1;min-width:60px}',
+    '#sr-ratev{font-weight:700;font-size:16px;color:#1f6feb;min-width:52px;text-align:right}',
+    '#sr-slower,#sr-faster{padding:4px 7px !important;font-size:13px !important}',
+    '#sr-keys{color:#57606a;font-size:12px}',
     '#sr-lines{flex:1;overflow-y:auto;padding:10px 12px 40vh;scroll-behavior:smooth}',
     '.sr-line{padding:8px 10px;margin:4px 0;border-radius:8px;cursor:pointer;color:#57606a;border:1px solid transparent}',
     '.sr-line:hover{background:#eef2f7}',
@@ -959,7 +1004,8 @@ gtag('js',new Date());gtag('config','G-LPY9XC8669',{page_location:location.origi
         '<div class="sr-row"><label>聲音</label><select id="sr-sfvoice"><option value="">（先儲存金鑰再載入）</option></select><button id="sr-sfload">載入</button></div>' +
         '<small>金鑰只存在這台電腦的瀏覽器裡（localStorage），不會寫進網頁檔。<br>取得金鑰：platform.speechify.ai → API Keys。注意 Speechify App 的訂閱不含 API 額度，API 每月有免費字數。</small>' +
       '</div>' +
-      '<div class="sr-row"><label>語速</label><input id="sr-rate" type="range" min="0.6" max="2" step="0.05"><span id="sr-ratev"></span></div>' +
+      '<div class="sr-row"><label>語速</label><button id="sr-slower" title="減慢 0.05x（快捷鍵 [ ）">－0.05x</button><input id="sr-rate" type="range" min="0.6" max="2" step="0.05"><button id="sr-faster" title="加快 0.05x（快捷鍵 ] ）">＋0.05x</button><span id="sr-ratev"></span></div>' +
+      '<div class="sr-row"><small id="sr-keys">快捷鍵：空白鍵＝暫停／繼續　[ ]＝減速／加速</small></div>' +
       '<div class="sr-row"><label><input id="sr-auto" type="checkbox"> 讀完自動翻到下一頁</label></div>' +
       '<div id="sr-toast"></div>' +
     '</div>' +
@@ -1051,6 +1097,43 @@ gtag('js',new Date());gtag('config','G-LPY9XC8669',{page_location:location.origi
   }
 
 
+  // 調整語速：0.6～2.0，每次 0.05；內建語音要從目前這一行重讀才會套用新語速
+  var rateT;
+  function setRate(v, rereadWs) {
+    v = Math.round(Math.min(2, Math.max(0.6, v)) * 20) / 20;
+    player.rate = v; store.set('rate', String(v));
+    $('sr-rate').value = v;
+    $('sr-ratev').textContent = v.toFixed(2) + '×';
+    SF.audio.playbackRate = v;
+    if (rereadWs && player.playing && player.engine === 'ws') {
+      clearTimeout(rateT);
+      rateT = setTimeout(function () { if (player.playing && player.engine === 'ws') readFrom(Math.max(0, cur.idx)); }, 350);
+    }
+  }
+  function togglePlay() {
+    if (player.playing) pause();
+    else {
+      if (player.engine === 'sf' && !SF.key()) { ui.toast('請先貼上 Speechify API 金鑰，或改用內建語音。', true); return; }
+      readFrom(cur.idx > 0 && cur.page === curPage() ? cur.idx : 0);
+    }
+  }
+  // 快捷鍵：空白鍵＝暫停／繼續，[ ＝減速，] ＝加速（在輸入框、下拉選單裡打字時不攔截）
+  function onKey(e) {
+    if (e.__srDone) return;
+    var t = e.target, tag = t && t.tagName;
+    if (t && (t.isContentEditable || tag === 'TEXTAREA' || tag === 'SELECT' || (tag === 'INPUT' && !/^(checkbox|radio|range|button)$/i.test(t.type)))) return;
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    var isSpace = e.code === 'Space' || e.key === ' ';
+    var slower = e.code === 'BracketLeft' || e.key === '[' || e.key === '「';
+    var faster = e.code === 'BracketRight' || e.key === ']' || e.key === '」';
+    if (!isSpace && !slower && !faster) return;
+    e.__srDone = true;
+    e.preventDefault(); e.stopImmediatePropagation();
+    if (e.type !== 'keydown' || e.repeat && isSpace) return;
+    if (isSpace) togglePlay();
+    else setRate(player.rate + (faster ? 0.05 : -0.05), true);
+  }
+
   function mount() {
     document.head.appendChild(css);
     document.body.appendChild(hl);
@@ -1058,15 +1141,9 @@ gtag('js',new Date());gtag('config','G-LPY9XC8669',{page_location:location.origi
     document.body.appendChild(showBtn);
     ['keydown', 'keyup', 'keypress', 'click', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'wheel', 'touchstart', 'touchend', 'dblclick'].forEach(function (ev) { panel.addEventListener(ev, function (e) { e.stopPropagation(); }); });
 
-    $('sr-play').onclick = function () {
-      if (player.playing) pause();
-      else {
-        if (player.engine === 'sf' && !SF.key()) { ui.toast('請先貼上 Speechify API 金鑰，或改用內建語音。', true); return; }
-        readFrom(cur.idx > 0 && cur.page === curPage() ? cur.idx : 0);
-      }
-    };
-    $('sr-prev').onclick = function () { if (curPage() > 1) goTo(window, curPage() - 1); };
-    $('sr-next').onclick = function () { goTo(window, curPage() + 1); };
+    $('sr-play').onclick = togglePlay;
+    $('sr-prev').onclick = function () { if (V) vJump(curPage() - 1); else if (curPage() > 1) goTo(window, curPage() - 1); };
+    $('sr-next').onclick = function () { if (V) vJump(curPage() + 1); else goTo(window, curPage() + 1); };
     $('sr-hide').onclick = function () { document.body.classList.add('sr-hidden'); window.dispatchEvent(new Event('resize')); };
     showBtn.onclick = function () { document.body.classList.remove('sr-hidden'); window.dispatchEvent(new Event('resize')); };
     $('sr-engine').onchange = function () {
@@ -1096,12 +1173,13 @@ gtag('js',new Date());gtag('config','G-LPY9XC8669',{page_location:location.origi
     $('sr-sfvoice').onchange = function () { store.set('sfVoice', this.value); if (player.playing && player.engine === 'sf') readFrom(Math.max(0, cur.idx)); };
     var rate = $('sr-rate');
     rate.value = player.rate; $('sr-ratev').textContent = player.rate.toFixed(2) + '×';
-    rate.oninput = function () {
-      player.rate = +this.value; store.set('rate', this.value);
-      $('sr-ratev').textContent = player.rate.toFixed(2) + '×';
-      SF.audio.playbackRate = player.rate;
-    };
+    rate.oninput = function () { setRate(+this.value, false); };
     rate.onchange = function () { if (player.playing && player.engine === 'ws') readFrom(Math.max(0, cur.idx)); };
+    $('sr-slower').onclick = function () { setRate(player.rate - 0.05, true); };
+    $('sr-faster').onclick = function () { setRate(player.rate + 0.05, true); };
+    window.__srKey = onKey;
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('keyup', onKey, true);
     $('sr-auto').checked = player.autoNext;
     $('sr-auto').onchange = function () { player.autoNext = this.checked; store.set('autoNext', this.checked ? '1' : '0'); };
 
@@ -1110,8 +1188,17 @@ gtag('js',new Date());gtag('config','G-LPY9XC8669',{page_location:location.origi
     window.dispatchEvent(new Event('resize'));
   }
 
+  async function vJump(n) {
+    if (n < 1 || n > vPages.length) return;
+    var was = player.playing; pause();
+    navigating = true; await goTo(window, n); navigating = false;
+    await loadCurrentPage();
+    if (was) readFrom(0);
+  }
+
   async function init() {
-    for (var i = 0; i < 100 && !canvasOf(document); i++) await sleep(100);
+    if (V) { vPages = await window.__verticalReady; css.textContent += '\n#v-wrap{margin-right:max(var(--sr-w),calc((100% - 1500px)/2))}@media (max-width:900px){#v-wrap{margin-right:auto;padding-bottom:50vh}}'; vPage = vPages.length ? vPageInView() : 0; }
+    for (var i = 0; !V && i < 100 && !canvasOf(document); i++) await sleep(100);
     mount();
     await sleep(300);
     await loadCurrentPage();

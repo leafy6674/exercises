@@ -528,7 +528,7 @@ gtag('js',new Date());gtag('config','G-LPY9XC8669',{page_location:location.origi
 
     // 原本的投影片程式會攔滾輪、方向鍵、觸控來翻頁；垂直版要讓瀏覽器自己捲動
     ['wheel', 'keydown', 'keyup', 'touchstart', 'touchmove', 'touchend'].forEach(function (ev) {
-      window.addEventListener(ev, function (e) { e.stopImmediatePropagation(); }, { capture: true, passive: true });
+      window.addEventListener(ev, function (e) { if (window.__srKey && (ev === 'keydown' || ev === 'keyup')) window.__srKey(e); e.stopImmediatePropagation(); }, { capture: true });
     });
     layout();
     window.addEventListener('resize', layout);
